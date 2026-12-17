@@ -86,6 +86,22 @@ function 노션문의_시험() {
   Logger.log(JSON.stringify(노션문의_적재(가짜)));
 }
 
+/** 시험용. 가짜 문의 1건을 만들고, 같은 업체명으로 재문의 1건을 더 만든다. 시트·메일에는 아무 일도 하지 않는다. */
+function 노션문의_재문의_시험() {
+  var 시각 = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyyMMddHHmmss');
+  var 만들기 = function (번호) {
+    return { submitNo: 'TEST-' + 시각 + '-' + 번호, wtime: Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss'),
+      f: { '회사/브랜드명': '[테스트] 재문의 시험 ' + 시각, '담당자명': '테스트', '업종': '카페', '광고 상품': '기획형 인플루언서',
+           '마케팅 목적': '리뷰 확보', '예상 예산': '100만원', '문의내용': '재문의 시험 ' + 번호 + '번째. 확인 후 Notion 에서 삭제하세요.' } };
+  };
+  var 첫째 = 만들기(1), 둘째 = 만들기(2);
+  Logger.log('1) 최초 문의: ' + JSON.stringify(노션문의_적재(첫째)));
+  var 실패 = [], 재문의 = [];
+  노션문의_재문의적재안전(둘째, 실패, 재문의);
+  Logger.log('2) 재문의: 실패=' + JSON.stringify(실패) + ' / 재문의=' + JSON.stringify(재문의));
+  Logger.log('3) 접수시각 판정(오늘 → true 여야 함): ' + 노션재문의_대상(둘째));
+}
+
 // ═══════════════════════════════════════════════════════════
 // 안쪽 함수
 // ═══════════════════════════════════════════════════════════
@@ -118,7 +134,65 @@ function 노션문의_이미있나(응답번호) {
   return 결과.results && 결과.results.length > 0;
 }
 
-function 노션문의_적재(r) {
+/**
+ * 재문의: 시트에 같은 업체가 이미 있어 시트 적재는 건너뛴 문의를 Notion 에만 만든다.
+ *  · 시트·옛 '광고주 관리' 동기화는 건드리지 않는다.
+ *  · 재문의시작일 이후에 접수된 건만 대상으로 한다 (예전에 건너뛴 문의가 한꺼번에 쏟아지는 것을 막음).
+ */
+var 노션재문의_시작일 = '2026-12-17';
+
+/** 접수 시각(wtime)이 시작일 이후인가. 형식을 알 수 없으면 false (안전한 쪽). */
+function 노션재문의_대상(r) {
+  var m = String(r.wtime || '').match(/^(\d{4}-\d{2}-\d{2})/);
+  return !!m && m[1] >= 노션재문의_시작일;
+}
+
+/** Notion 에 같은 업체명이 몇 건 있고, 가장 최근 행의 진행상태가 무엇인지. */
+function 노션문의_기존조회(업체명) {
+  var 결과 = 노션문의_호출('/databases/' + 문의관리DB_ID + '/query', {
+    filter: { property: '업체명', title: { equals: String(업체명) } },
+    sorts: [{ timestamp: 'created_time', direction: 'descending' }],
+    page_size: 100
+  });
+  var 목록 = 결과.results || [];
+  var 상태 = '';
+  if (목록.length) {
+    var p = (목록[0].properties || {})['진행상태'];
+    상태 = (p && p.select && p.select.name) || '';
+  }
+  return { 건수: 목록.length, 최근상태: 상태 };
+}
+
+/** 단계3 안에서 부른다. Notion 에만 재문의 행을 만든다. 실패해도 예외를 던지지 않는다. */
+function 노션문의_재문의적재안전(r, 실패목록, 재문의목록) {
+  try {
+    var 업체 = String(r.f['회사/브랜드명'] || '');
+    var 기존 = 노션문의_기존조회(업체);
+    var 결과 = 노션문의_적재(r, 기존);
+    if (!결과.성공) { 실패목록.push({ 기업: 업체 || '(미기재)', 응답번호: String(r.submitNo), 이유: 결과.오류 }); return; }
+    if (결과.페이지) 재문의목록.push({ 기업: 업체 || '(미기재)', 응답번호: String(r.submitNo), 기존: 기존, 담당: String(r.f['담당자명'] || ''), 문의: String(r.f['문의내용'] || '') });
+  } catch (e) {
+    실패목록.push({ 기업: String(r.f['회사/브랜드명'] || '(미기재)'), 응답번호: String(r.submitNo), 이유: String(e) });
+  }
+}
+
+/** 새로 만든 재문의를 메일로 알린다. */
+function 노션재문의알림(목록) {
+  if (!목록 || !목록.length) return;
+  var 주소 = PropertiesService.getScriptProperties().getProperty('알림주소');
+  if (!주소) { Logger.log('알림주소가 없어 재문의 메일을 못 보냅니다.'); return; }
+  var 줄 = ['이미 문의한 적 있는 업체가 다시 문의했습니다. 시트에는 추가하지 않았고, Notion 문의 관리에만 새 행을 만들었습니다.', ''];
+  목록.forEach(function (n, i) {
+    줄.push((i + 1) + '. ' + n.기업 + ' — 기존 Notion ' + n.기존.건수 + '건' + (n.기존.최근상태 ? ', 최근 진행상태: ' + n.기존.최근상태 : ''));
+    if (n.담당) 줄.push('   담당자 : ' + n.담당);
+    if (n.문의) 줄.push('   문의   : ' + String(n.문의).replace(/\n/g, ' / ').substring(0, 200));
+    줄.push('');
+  });
+  try { MailApp.sendEmail({ to: 주소, subject: '[포포몬비즈] [재문의] ' + 목록.length + '건 — ' + 목록.map(function (n) { return n.기업; }).join(', '), body: 줄.join('\n') }); }
+  catch (e) { Logger.log('메일 실패: ' + e); }
+}
+
+function 노션문의_적재(r, 재문의) {
   var f = r.f || {};
   var 응답번호 = String(r.submitNo);
 
@@ -147,12 +221,19 @@ function 노션문의_적재(r) {
   if (업종값)      속성['업종'] = { select: { name: 업종값 } };
   if (서비스값)    속성['서비스 종류'] = { select: { name: 서비스값 } };
   if (목적값.length) 속성['광고 목적'] = { multi_select: 목적값.map(function (n) { return { name: n }; }) };
-  if (확인필요.length) 속성['비고'] = { rich_text: 노션문의_텍스트('확인 필요: ' + 확인필요.join(', ')) };
+  var 비고 = [];
+  var 재문의문구 = '';
+  if (재문의) {
+    재문의문구 = '재문의 (기존 Notion ' + 재문의.건수 + '건' + (재문의.최근상태 ? ', 최근 진행상태: ' + 재문의.최근상태 : '') + ')';
+    비고.push(재문의문구);
+  }
+  if (확인필요.length) 비고.push('확인 필요: ' + 확인필요.join(', '));
+  if (비고.length) 속성['비고'] = { rich_text: 노션문의_텍스트(비고.join(' / ')) };
 
   var 페이지 = 노션문의_호출('/pages', {
     parent: { database_id: 문의관리DB_ID },
     properties: 속성,
-    children: 노션문의_본문블록(f, 확인필요)
+    children: 노션문의_본문블록(f, 확인필요, 재문의문구)
   });
   return { 성공: true, 페이지: 페이지.id };
 }
@@ -216,8 +297,9 @@ function 노션문의_글머리(글, 색) { return { object: 'block', type: 'bul
  *  · 업체가 쓴 원문은 기본색(검정)으로, 그대로 둔다.
  *  · 우리가 덧붙인 내용(확인 필요 표시, 요청서 빈 양식)은 빨강. (기존 운영 규칙)
  */
-function 노션문의_본문블록(f, 확인필요) {
+function 노션문의_본문블록(f, 확인필요, 재문의문구) {
   var 블록 = [];
+  if (재문의문구) 블록.push(노션문의_문단(재문의문구 + ' — 기존 문의 행을 먼저 확인하세요.', 'red'));
   블록.push(노션문의_제목('아임웹 신청 원문 (수정하지 마세요)'));
   [['회사/브랜드명', f['회사/브랜드명']], ['담당자명', f['담당자명']], ['업종', f['업종']],
    ['광고 상품', f['광고 상품']], ['마케팅 목적', f['마케팅 목적']], ['예상 예산', f['예상 예산']],
