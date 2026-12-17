@@ -266,6 +266,7 @@ function 단계3_시트에적재() {
 
   var 추가 = 0, 중복 = 0, 걸러짐 = 0;
   var 신규 = [];                    // 메일로 알릴 새 문의
+  var 노션실패 = [];                // Notion 문의 관리에 못 만든 건 (시트 적재와 무관)
 
   응답들.forEach(function (r) {
     if (이미[String(r.submitNo)]) { 중복++; return; }
@@ -276,6 +277,7 @@ function 단계3_시트에적재() {
     var col = sh.getLastColumn() + 1;
     var 값 = 라벨.map(function (name) { return [셀값(name, r)]; });
     sh.getRange(1, col, 값.length, 1).setValues(값);
+    노션문의_적재안전(r, 노션실패);     // Notion '문의 관리' 에도 1건 만든다. 실패해도 여기서 멈추지 않는다.
 
     이미[String(r.submitNo)] = true;
     if (이름) 기존기업[이름] = true;
@@ -299,6 +301,7 @@ function 단계3_시트에적재() {
   //   전에는 시트에만 쌓여서, 문의가 온 줄 모르고 지나가는 일이 있었다.
   //   5-0 폼 접수만 메일이 가고 아임웹은 조용했다.
   if (신규.length) 아임웹_신규알림(신규);
+  노션실패알림(노션실패);
 }
 
 /** 새로 들어온 홈페이지 문의를 메일로 알린다. */
